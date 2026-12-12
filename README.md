@@ -34,7 +34,14 @@ uvicorn app:app --reload
 Open http://localhost:8000.
 
 ## Tavily skills used
-Search (advanced depth, domain filtering) and Extract.
+- **Search** (advanced depth, official-domain filtering, open web) for the plan, copilot, map and rentals.
+- **Extract** to read official agency pages, listings and step walkthroughs.
+- **Map** to list the official NYC Business pages for any checklist step ("Official pages").
+- **Research** for a cited background brief on the neighborhood, demand, rents and recent changes.
+- Tavily has no monitor API, so "Re-check for changes" re-runs the map searches and shows what's new or gone.
+
+## Exports
+PDF (print stylesheet), Markdown (plan, checklist status, sources, research, copilot Q&A), checklist CSV, calendar reminders (.ics, one per open step, weekly), and copy to clipboard.
 
 ## Disclaimer
 Guidance, not legal advice. Always confirm requirements, fees and timelines with the agency.

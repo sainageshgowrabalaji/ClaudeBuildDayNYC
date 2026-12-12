@@ -717,6 +717,81 @@ async def outreach(req: OutreachRequest):
     return StreamingResponse(outreach_stream(req), media_type="application/x-ndjson")
 
 
+# ---------------------------------------------------------------------------
+# More Tavily: Research (background brief) and Map (find official pages for a step)
+# ---------------------------------------------------------------------------
+TAVILY_API = "https://api.tavily.com"
+
+
+def _tavily_post(path: str, body: dict, timeout: float = 60) -> dict:
+    r = httpx.post(f"{TAVILY_API}{path}", json=body, timeout=timeout,
+                   headers={"Authorization": f"Bearer {os.environ.get('TAVILY_API_KEY', '')}"})
+    r.raise_for_status()
+    return r.json()
+
+
+class ResearchRequest(BaseModel):
+    idea: str
+
+
+@app.post("/api/research")
+async def research_start(req: ResearchRequest):
+    """Start a Tavily Research task: a cited background brief on the neighborhood and market."""
+    idea = req.idea.strip()[:300]
+    task = (f"Background brief for a founder who wants to {idea} in New York City. Cover: the neighborhood "
+            "(demographics, foot traffic, transit, character), local demand and competition for this business type, "
+            "typical commercial rents, recent news or changes affecting this kind of business in NYC, and the "
+            "biggest risks and opportunities. Be concrete and NYC-specific.")
+    try:
+        data = await asyncio.to_thread(_tavily_post, "/research",
+                                       {"input": task, "model": "mini", "output_length": "short"}, 30)
+        return {"request_id": data.get("request_id"), "status": data.get("status", "pending")}
+    except Exception as e:
+        return JSONResponse({"error": f"Research could not start: {e}"}, status_code=502)
+
+
+@app.get("/api/research/{request_id}")
+async def research_get(request_id: str):
+    """Poll a Tavily Research task (pending / in_progress / completed / failed)."""
+    if not request_id.replace("-", "").isalnum() or len(request_id) > 100:
+        return JSONResponse({"error": "bad id"}, status_code=400)
+
+    def get():
+        r = httpx.get(f"{TAVILY_API}/research/{request_id}", timeout=30,
+                      headers={"Authorization": f"Bearer {os.environ.get('TAVILY_API_KEY', '')}"})
+        return r.json()
+
+    try:
+        data = await asyncio.to_thread(get)
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=502)
+    content = data.get("content")
+    if isinstance(content, dict):
+        content = json.dumps(content, indent=2)
+    return {"status": data.get("status"), "content": content or "",
+            "sources": [{"title": s.get("title") or s.get("url"), "url": s.get("url")} for s in data.get("sources") or []]}
+
+
+class PagesRequest(BaseModel):
+    step: str
+
+
+@app.post("/api/official-pages")
+async def official_pages(req: PagesRequest):
+    """Tavily Map: list the official NYC Business pages that match one checklist step."""
+    step = req.step.strip()[:200]
+    try:
+        data = await asyncio.to_thread(_tavily_post, "/map", {
+            "url": "https://nyc-business.nyc.gov/nycbusiness/",
+            "instructions": f"Pages that explain how to apply for or complete: {step}",
+            "max_depth": 2, "limit": 40, "allow_external": False, "timeout": 40,
+        }, 60)
+        urls = [u for u in data.get("results", []) if isinstance(u, str)][:8]
+        return {"urls": urls}
+    except Exception as e:
+        return JSONResponse({"error": f"Map failed: {e}"}, status_code=502)
+
+
 @app.get("/")
 async def index():
     return FileResponse(os.path.join(STATIC_DIR, "index.html"))

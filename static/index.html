@@ -243,6 +243,26 @@
   /* Push layout: when the copilot opens on desktop, the page shifts left and fits beside it */
   .work { transition: margin-right .25s ease; }
   @media (min-width: 1001px) { body.cp-open .work { margin-right: min(var(--chat-w), 100vw); } }
+  /* Export bar, research brief, official pages */
+  .exports { display:flex; gap:8px; flex-wrap:wrap; align-items:center; padding:12px 16px; margin-bottom:14px; }
+  .exports b { font-size:13px; margin-right:4px; }
+  .ghostbtn { font-family:inherit; font-size:13px; font-weight:600; padding:7px 12px; border-radius:9px; border:1px solid var(--line); background:#fff; color:var(--ink); cursor:pointer; }
+  .ghostbtn:hover { border-color:var(--ink); }
+  .ghostbtn:disabled { opacity:.5; cursor:wait; }
+  #research { margin-top:14px; padding:18px 20px; }
+  #research h3 { margin:0 0 4px; font-size:15px; }
+  #research .sub { font-size:13px; color:var(--muted); margin-bottom:10px; }
+  #rbody h2 { font-size:16px; } #rbody p, #rbody li { line-height:1.6; font-size:14px; }
+  .pages { margin-top:6px; font-size:13px; } .pages a { display:block; padding:2px 0; word-break:break-all; }
+  .diff { font-size:13px; margin:8px 0; padding:8px 10px; border-radius:8px; background:#f8fafc; border:1px solid var(--line); }
+  #toast { position:fixed; left:50%; bottom:24px; transform:translateX(-50%); background:#0f172a; color:#fff; padding:10px 16px; border-radius:10px; font-size:14px; display:none; z-index:60; }
+  @media print {
+    .hero, .search, .how, .fab, .copilot, .exports, .pipe, .stats, #mapcard, .walkbtn, .ghostbtn, .modal, footer, #toast { display:none !important; }
+    .app, .work { display:block !important; height:auto !important; overflow:visible !important; margin:0 !important; }
+    body { background:#fff; } .card { box-shadow:none; border:0; }
+    #plan ol.check > li { break-inside:avoid; }
+    a[href^="http"]::after { content:" (" attr(href) ")"; font-size:10px; color:#555; word-break:break-all; }
+  }
   footer { color:var(--muted); font-size:12px; margin-top:28px; }
 
   /* ===== Copilot sidebar ===== */
@@ -332,6 +352,8 @@
         <div class="card pipe"><h3>Live pipeline <span class="live idle" id="live">idle</span><span class="hint">Every real API call · elapsed <b id="timer">0.0s</b></span></h3><div id="trace"></div></div>
         <section class="card" id="mapcard">
           <h2>Local market &amp; customer map</h2>
+          <button class="ghostbtn" id="recheck" type="button" style="float:right;margin-top:-28px">Re-check for changes</button>
+          <div id="mapdiff"></div>
           <div id="mapstatus"></div>
           <div id="mapsummary"></div>
           <div class="legend"><span class="dot" style="background:#d93025"></span>Competitors
@@ -346,9 +368,20 @@
             <div id="listings"></div>
           </div>
         </section>
+        <div class="card exports" id="exports"><b>Export</b>
+          <button class="ghostbtn" id="xpdf" type="button">PDF / Print</button>
+          <button class="ghostbtn" id="xmd" type="button">Markdown</button>
+          <button class="ghostbtn" id="xcsv" type="button">Checklist (CSV)</button>
+          <button class="ghostbtn" id="xics" type="button">Calendar reminders (.ics)</button>
+          <button class="ghostbtn" id="xcopy" type="button">Copy plan</button>
+        </div>
         <div class="card track" id="track"><div class="row">Your progress <div class="bar"><i id="bar"></i></div><span id="prog">0 of 0 steps</span></div></div>
         <div class="card" id="plan"></div>
         <div class="card" id="sources"><h3>Live sources <span style="font-weight:500;color:var(--muted);font-size:12px">found by Tavily just now. Click a number in the plan to open one.</span></h3><div id="srclist"></div></div>
+        <div class="card" id="research"><h3>Background research</h3>
+          <div class="sub">A deeper, cited brief on the neighborhood, demand, rents and recent changes, using Tavily Research. Takes about a minute.</div>
+          <button class="ghostbtn" id="rgo" type="button">Run background research</button>
+          <div id="rbody"></div></div>
       </section>
 
       <footer>Guidance, not legal advice. Always confirm requirements, fees and timelines with the agency. Built at Build Day NYC.</footer>
@@ -395,6 +428,7 @@
   <div class="act"><button type="button" class="btn ghost" data-close>Close</button></div>
 </div></div>
 
+<div id="toast"></div>
 <script>
 const $ = (id) => document.getElementById(id);
 let idea = "", planMd = "", srcs = [], history = [];
@@ -494,8 +528,19 @@ function makeChecklist() {
     const title = li.querySelector(".txt").textContent.replace(/\s*\d+\s*$/, "").trim();
     const link = [...li.querySelectorAll("a")].map(a => a.href).find(h => /\.gov/.test(h)) || "";
     wb.onclick = (e) => { e.stopPropagation(); streamInto("/api/step-help", { idea, title: title.slice(0, 200), agency: (title.match(/Agency:\s*([^·]+)/) || [,""])[1].trim(), action: "", apply_url: link, prepare: [] }, wo, wb); };
-    li.querySelector(".txt").appendChild(wb); li.querySelector(".txt").appendChild(wo);
-    li.onclick = (e) => { if (e.target.tagName === "A" || e.target.closest(".walk") || e.target.closest(".walkbtn")) return; if (e.target !== cb) cb.checked = !cb.checked; li.classList.toggle("done", cb.checked); save(); };
+    const pb = document.createElement("button"); pb.className = "btn walkbtn"; pb.textContent = "Official pages"; pb.style.marginLeft = "6px";
+    const po = document.createElement("div"); po.className = "walk pages";
+    pb.onclick = async (e) => {
+      e.stopPropagation(); pb.disabled = true; po.innerHTML = '<span class="meta">Mapping nyc-business.nyc.gov with Tavily Map...</span>';
+      try {
+        const r = await fetch("/api/official-pages", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ step: title.split("·")[0].trim() }) });
+        const d = await r.json();
+        po.innerHTML = d.urls && d.urls.length ? d.urls.map(u => `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(u.replace(/^https:\/\/nyc-business\.nyc\.gov/, ""))}</a>`).join("") : `<span class="meta">${esc(d.error || "No matching pages found.")}</span>`;
+      } catch (err) { po.innerHTML = `<span class="meta">${esc(String(err))}</span>`; }
+      pb.disabled = false;
+    };
+    li.querySelector(".txt").appendChild(wb); li.querySelector(".txt").appendChild(pb); li.querySelector(".txt").appendChild(wo); li.querySelector(".txt").appendChild(po);
+    li.onclick = (e) => { if (e.target.tagName === "A" || e.target.closest(".walk") || e.target.closest(".walkbtn") || e.target.closest(".pages")) return; if (e.target !== cb) cb.checked = !cb.checked; li.classList.toggle("done", cb.checked); save(); };
   });
   function save() {
     const done = items.map((li, i) => li.querySelector("input").checked ? i : -1).filter(i => i >= 0);
@@ -549,6 +594,7 @@ function openPlan(p) {
   $("how").classList.add("off"); $("results").classList.add("on"); $("steps").classList.remove("on");
   addSources(p.srcs || [], false);
   $("plan").innerHTML = render(planMd); makeChecklist();
+  if (p.research) { $("rbody").dataset.md = p.research; $("rbody").innerHTML = marked.parse(p.research); } else { $("rbody").innerHTML = ""; delete $("rbody").dataset.md; }
   $("status").textContent = `Reopened your saved plan from ${new Date(p.ts).toLocaleString()}.`;
   addMsg("bot", `Welcome back! Here's your plan for <b>${esc(idea)}</b>.`);
   for (const t of history) { const b = addMsg(t.role === "user" ? "user" : "bot", t.role === "user" ? esc(t.content) : render(t.content)); }
@@ -676,12 +722,100 @@ async function streamInto(url, body, box, btn) {
   btn.disabled = false;
 }
 
+
+/* ===== Exports ===== */
+function toast(m) { const t = $("toast"); t.textContent = m; t.style.display = "block"; clearTimeout(t._h); t._h = setTimeout(() => t.style.display = "none", 2200); }
+function download(name, text, type) {
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name;
+  document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+}
+const slug = () => (idea || "plan").toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 50);
+function steps() {
+  return [...document.querySelectorAll("#plan ol.check > li")].map((li, i) => {
+    const t = li.querySelector(".txt").cloneNode(true); t.querySelectorAll(".walkbtn,.walk,.pages").forEach(x => x.remove()); const link0 = [...t.querySelectorAll("a")].map(a => a.href)[0] || ""; t.querySelectorAll("sup").forEach(x => x.remove());
+    const txt = t.textContent.replace(/\s+/g, " ").trim();
+    const part = (k) => ((txt.match(new RegExp(k + ":\\s*([^·]+)")) || [, ""])[1] || "").trim();
+    const link = link0;
+    return { n: i + 1, step: txt.split("·")[0].trim(), agency: part("Agency"), fee: part("Fee"), time: part("Time"), done: li.querySelector("input").checked, link };
+  });
+}
+function asMarkdown() {
+  let md = `# Launch plan: ${idea}\n\n_Exported ${new Date().toLocaleString()} from NYC Business Launchpad_\n\n` + planMd.replace(/\[(\d+)\](?!\()/g, "[$1]");
+  const st = steps();
+  if (st.length) md += "\n\n## Checklist status\n" + st.map(s => `- [${s.done ? "x" : " "}] ${s.step}`).join("\n");
+  if (srcs.length) md += "\n\n## Sources\n" + srcs.map(s => `${s.n}. [${s.title}](${s.url})`).join("\n");
+  if ($("rbody").dataset.md) md += "\n\n## Background research\n" + $("rbody").dataset.md;
+  if (history.length) md += "\n\n## Copilot Q&A\n" + history.map(h => (h.role === "user" ? `**Q:** ${h.content}` : `**A:** ${h.content}`)).join("\n\n");
+  return md + "\n\n_Guidance, not legal advice. Confirm with each agency._\n";
+}
+const csvq = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+function icsDate(d) { return d.toISOString().slice(0, 10).replace(/-/g, ""); }
+$("xpdf").onclick = () => window.print();
+$("xmd").onclick = () => { if (!planMd) return toast("Build a plan first"); download(`launch-plan-${slug()}.md`, asMarkdown(), "text/markdown"); };
+$("xcsv").onclick = () => {
+  const st = steps(); if (!st.length) return toast("No checklist yet");
+  download(`checklist-${slug()}.csv`, "Step #,Step,Agency,Fee,Time,Done,Link\n" + st.map(s => [s.n, s.step, s.agency, s.fee, s.time, s.done ? "yes" : "no", s.link].map(csvq).join(",")).join("\n"), "text/csv");
+};
+$("xics").onclick = () => {
+  const st = steps().filter(s => !s.done); if (!st.length) return toast("No open steps to schedule");
+  const lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//NYC Business Launchpad//EN"];
+  const start = new Date(); start.setDate(start.getDate() + 1);
+  st.forEach((s, i) => {  // one reminder per open step, spaced a week apart
+    const d = new Date(start); d.setDate(start.getDate() + i * 7); const e = new Date(d); e.setDate(d.getDate() + 1);
+    lines.push("BEGIN:VEVENT", `UID:${Date.now()}-${i}@launchpad`, `DTSTAMP:${icsDate(new Date())}T000000Z`, `DTSTART;VALUE=DATE:${icsDate(d)}`, `DTEND;VALUE=DATE:${icsDate(e)}`,
+      `SUMMARY:${("Launch step " + s.n + ": " + s.step).replace(/[,;]/g, " ")}`, `DESCRIPTION:${[s.agency && "Agency: " + s.agency, s.fee && "Fee: " + s.fee, s.link].filter(Boolean).join(" | ").replace(/[,;]/g, " ")}`, "END:VEVENT");
+  });
+  lines.push("END:VCALENDAR"); download(`launch-reminders-${slug()}.ics`, lines.join("\r\n"), "text/calendar"); toast(`${st.length} weekly reminders exported`);
+};
+$("xcopy").onclick = async () => { if (!planMd) return toast("Build a plan first"); try { await navigator.clipboard.writeText(asMarkdown()); toast("Plan copied"); } catch { toast("Copy not allowed by this browser"); } };
+
+/* ===== Tavily Research: background brief (start, then poll) ===== */
+$("rgo").onclick = async () => {
+  const q = idea || $("idea").value.trim(); if (!q) return toast("Describe your business first");
+  $("rgo").disabled = true; $("rbody").innerHTML = '<p class="meta">Starting Tavily Research...</p>';
+  addTrace({ tool: "Tavily Research", detail: "Background brief: " + q, filter: "mini model", count: null, ms: null });
+  try {
+    const r = await fetch("/api/research", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ idea: q }) });
+    const d = await r.json(); if (!d.request_id) throw new Error(d.error || "Could not start research");
+    const t0 = Date.now();
+    while (Date.now() - t0 < 240000) {
+      await new Promise(res => setTimeout(res, 4000));
+      const g = await (await fetch("/api/research/" + encodeURIComponent(d.request_id))).json();
+      if (g.status === "completed") {
+        const src = (g.sources || []).map((s, i) => `${i + 1}. [${s.title}](${s.url})`).join("\n");
+        $("rbody").dataset.md = g.content + (src ? "\n\n**Sources**\n" + src : "");
+        $("rbody").innerHTML = marked.parse($("rbody").dataset.md);
+        $("rbody").querySelectorAll("a").forEach(a => { a.target = "_blank"; a.rel = "noopener"; });
+        if (cur) { cur.research = $("rbody").dataset.md; persist(); }
+        break;
+      }
+      if (g.status === "failed" || g.error) throw new Error(g.error || "Research failed");
+      $("rbody").innerHTML = `<p class="meta">Researching (${g.status || "working"})... ${Math.round((Date.now() - t0) / 1000)}s</p>`;
+    }
+  } catch (err) { $("rbody").innerHTML = `<p class="meta">${esc(String(err.message || err))}</p>`; }
+  $("rgo").disabled = false;
+};
+
+/* ===== Re-check the map for changes (Tavily has no monitor API, so we re-run and compare) ===== */
+$("recheck").onclick = async () => {
+  const q = idea || $("idea").value.trim(); if (!q) return;
+  const before = new Set([...document.querySelectorAll("#places li b")].map(b => b.textContent));
+  $("recheck").disabled = true; $("mapdiff").innerHTML = "";
+  await runMap(q);
+  const after = new Set([...document.querySelectorAll("#places li b")].map(b => b.textContent));
+  const added = [...after].filter(x => !before.has(x)), gone = [...before].filter(x => !after.has(x));
+  $("mapdiff").innerHTML = `<div class="diff">Checked ${new Date().toLocaleTimeString()}. ${added.length || gone.length
+    ? (added.length ? `<b>New:</b> ${added.map(esc).join(", ")}. ` : "") + (gone.length ? `<b>No longer found:</b> ${gone.map(esc).join(", ")}.` : "")
+    : "No changes since the last check."}</div>`;
+  $("recheck").disabled = false;
+};
+
 /* Build the plan */
 $("f").onsubmit = async (e) => {
   e.preventDefault();
   idea = $("idea").value.trim(); if (!idea) return;
   planMd = ""; srcs = []; history = []; cur = null;
-  $("go").disabled = true; $("plan").innerHTML = ""; $("srclist").innerHTML = ""; $("stats").innerHTML = ""; $("trace").innerHTML = ""; $("track").classList.remove("on");
+  $("go").disabled = true; $("plan").innerHTML = ""; $("srclist").innerHTML = ""; $("stats").innerHTML = ""; $("trace").innerHTML = ""; $("track").classList.remove("on"); $("rbody").innerHTML = ""; delete $("rbody").dataset.md; $("mapdiff").innerHTML = "";
   $("how").classList.add("off"); $("results").classList.add("on"); $("steps").classList.add("on");
   $("ctx").innerHTML = `Context: <b>${esc(idea)}</b> · building plan...`;
   setStep(0); startLive(); let ok = false;
