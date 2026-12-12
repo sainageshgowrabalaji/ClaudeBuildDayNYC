@@ -178,11 +178,25 @@
   #mapsummary { margin:8px 0; font-size:14px; line-height:1.55; }
   #mapstatus { color:var(--muted); font-size:13px; min-height:18px; }
   #mapbody { display:grid; grid-template-columns: 1fr 300px; gap:14px; }
-  #map { height:420px; border-radius:12px; border:1px solid var(--line); z-index:0; }
+  #map { height:460px; border-radius:14px; border:1px solid var(--line); z-index:0; box-shadow:0 2px 10px rgba(0,0,0,.06); }
+  .pin { width:34px; height:34px; border-radius:50% 50% 50% 0; transform:rotate(-45deg); display:flex; align-items:center; justify-content:center;
+         border:2px solid #fff; box-shadow:0 2px 6px rgba(0,0,0,.35); transition:transform .15s; }
+  .pin span { transform:rotate(45deg); font-size:16px; line-height:1; }
+  .pin.competitor { background:#d93025; } .pin.customer_hub { background:#188038; } .pin.rent { background:#2563eb; }
+  .pin.area { background:#fbbf24; border-color:#111; width:40px; height:40px; }
+  .pin.hl { transform:rotate(-45deg) scale(1.3); z-index:1000; }
+  .leaflet-marker-icon.pinwrap { background:none; border:0; }
+  .mapfilters { display:flex; flex-wrap:wrap; gap:8px; margin:10px 0; }
+  .mapfilters button { display:inline-flex; align-items:center; gap:6px; font-size:13px; padding:6px 12px; border-radius:999px; border:1.5px solid var(--line); background:#fff; cursor:pointer; }
+  .mapfilters button.off { opacity:.45; text-decoration:line-through; }
+  .mapfilters b { background:#f3f4f6; border-radius:999px; padding:0 7px; font-size:12px; }
+  #places li { display:flex; gap:10px; align-items:flex-start; }
+  #places li .ico { flex:none; width:28px; height:28px; border-radius:8px; display:flex; align-items:center; justify-content:center; font-size:15px; }
+  #places li.sel { background:#fffbeb; outline:1.5px solid #fbbf24; }
   #places { max-height:420px; overflow:auto; font-size:14px; margin:0; padding:0; list-style:none; }
   #places li { padding:9px 8px; border-bottom:1px solid var(--line); cursor:pointer; border-radius:8px; }
   #places li:hover { background:#fffbeb; }
-  #places small { color:var(--muted); display:block; }
+  #places small { color:var(--muted); display:block; margin-top:2px; }
   #mapcard .dot { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:6px; }
   #mapcard .legend { font-size:13px; color:var(--muted); margin:6px 0; }
   #locpanel { display:none; margin-top:14px; border-top:2px solid var(--taxi); padding-top:12px; }
@@ -356,9 +370,12 @@
           <div id="mapdiff"></div>
           <div id="mapstatus"></div>
           <div id="mapsummary"></div>
-          <div class="legend"><span class="dot" style="background:#d93025"></span>Competitors
-            <span class="dot" style="background:#188038;margin-left:12px"></span>Where your customers are
-            <span class="dot" style="background:#fbbf24;border:2px solid #111;margin-left:12px"></span>Your area</div>
+          <div class="mapfilters" id="mapfilters">
+            <button type="button" data-cat="competitor">🏪 Competitors <b id="cnt-competitor">0</b></button>
+            <button type="button" data-cat="customer_hub">👥 Where your customers are <b id="cnt-customer_hub">0</b></button>
+            <button type="button" data-cat="rent">🔑 Space for rent <b id="cnt-rent">0</b></button>
+            <button type="button" data-cat="area">⭐ Your area</button>
+          </div>
           <div id="mapbody"><div id="map"></div><ul id="places"></ul></div>
           <div id="locpanel">
             <h3 id="locname"></h3><div class="addr" id="locaddr"></div>
@@ -609,8 +626,33 @@ document.addEventListener("keydown", (e) => { if (e.key === "Escape" && $("copil
 
 /* ===== Map + space search (merged from patelr31/map-view) ===== */
 const safeUrl = (u) => /^https?:\/\//i.test(u || "") ? u : "";
-const COLORS = { competitor: "#d93025", customer_hub: "#188038" };
+const COLORS = { competitor: "#d93025", customer_hub: "#188038", rent: "#2563eb" };
+const PIN_ICONS = { competitor: "🏪", customer_hub: "👥", rent: "🔑", area: "⭐" };
 let map, layer, markers, mapArea = "", currentPlace = null;
+const catLayers = {}; const hidden = new Set();
+function pinIcon(cat) {
+  const big = cat === "area";
+  return L.divIcon({ className: "pinwrap", html: `<div class="pin ${cat}"><span>${PIN_ICONS[cat]}</span></div>`,
+    iconSize: big ? [40, 40] : [34, 34], iconAnchor: big ? [20, 40] : [17, 34], popupAnchor: [0, -34] });
+}
+function addPin(cat, lat, lon) {
+  if (!catLayers[cat]) catLayers[cat] = L.layerGroup();
+  if (!hidden.has(cat) && map && !map.hasLayer(catLayers[cat])) catLayers[cat].addTo(map);
+  const m = L.marker([lat, lon], { icon: pinIcon(cat), riseOnHover: true }).addTo(catLayers[cat]);
+  const c = $("cnt-" + cat); if (c) c.textContent = catLayers[cat].getLayers().length;
+  return m;
+}
+function clearPins(cats) { cats.forEach(c => { if (catLayers[c]) catLayers[c].clearLayers(); const e = $("cnt-" + c); if (e) e.textContent = "0"; }); }
+function fitAll() {
+  const pts = Object.entries(catLayers).filter(([c]) => !hidden.has(c)).flatMap(([, g]) => g.getLayers().map(m => m.getLatLng()));
+  if (map && pts.length > 1) map.fitBounds(L.latLngBounds(pts), { padding: [40, 40], maxZoom: 16 });
+}
+document.querySelectorAll("#mapfilters button").forEach(b => b.onclick = () => {
+  const c = b.dataset.cat; b.classList.toggle("off");
+  if (hidden.has(c)) { hidden.delete(c); if (catLayers[c] && map) catLayers[c].addTo(map); }
+  else { hidden.add(c); if (catLayers[c] && map) map.removeLayer(catLayers[c]); }
+  document.querySelectorAll(`#places li[data-cat="${c}"]`).forEach(li => li.style.display = hidden.has(c) ? "none" : "");
+});
 
 function openLocation(p) {
   currentPlace = p;
@@ -622,7 +664,7 @@ function openLocation(p) {
 
 async function findSpace() {
   if (!currentPlace) return;
-  $("findspace").disabled = true; $("listings").innerHTML = ""; $("spacesummary").innerHTML = "";
+  $("findspace").disabled = true; $("listings").innerHTML = ""; $("spacesummary").innerHTML = ""; clearPins(["rent"]);
   try {
     const res = await fetch("/api/space", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ idea: $("idea").value.trim(), name: currentPlace.name, address: currentPlace.address || "", neighborhood: mapArea, lat: currentPlace.lat ?? null, lon: currentPlace.lon ?? null }) });
@@ -649,8 +691,12 @@ async function findSpace() {
           ob.onclick = () => streamInto("/api/outreach", { idea: $("idea").value.trim(), title: ev.title, address: ev.address || "", price: ev.price || "", size: ev.size || "", url: safeUrl(ev.url) }, out, ob);
           d.appendChild(ob); d.appendChild(out);
           $("listings").appendChild(d);
-          if (ev.lat != null && map && layer) L.circleMarker([ev.lat, ev.lon], { radius: 8, color: "#fff", weight: 2, fillColor: "#2563eb", fillOpacity: .95 })
-            .addTo(layer).bindPopup(`<b>${esc(ev.title)}</b><br>${esc([ev.price, ev.size].filter(Boolean).join(" · "))}`);
+          if (ev.lat != null && map) {
+            const rm = addPin("rent", ev.lat, ev.lon).bindPopup(`<b>🔑 ${esc(ev.title)}</b><br>${esc(ev.address || "")}<br>${esc([ev.price, ev.size].filter(Boolean).join(" · "))}`);
+            d.style.cursor = "pointer"; d.title = "Show on map";
+            d.addEventListener("click", (e) => { if (e.target.closest("a,button,.walk")) return; map.setView([ev.lat, ev.lon], 16); rm.openPopup(); $("map").scrollIntoView({ behavior: "smooth", block: "center" }); });
+            setTimeout(fitAll, 50);
+          }
         }
         if (ev.type === "done") $("spacestatus").textContent = ev.listings ? `${ev.listings} listings found. Always confirm price and availability with the listing.` : "No specific listings found. Check the sources linked above.";
       }
@@ -663,7 +709,7 @@ $("findspace").onclick = findSpace;
 async function runMap(idea) {
   $("mapcard").style.display = "block";
   $("mapstatus").textContent = "Starting..."; $("mapsummary").innerHTML = ""; $("places").innerHTML = "";
-  markers = []; $("locpanel").style.display = "none"; currentPlace = null;
+  markers = []; $("locpanel").style.display = "none"; currentPlace = null; clearPins(["competitor", "customer_hub", "rent", "area"]);
   try {
     const res = await fetch("/api/map", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ idea }) });
     const reader = res.body.getReader(); const dec = new TextDecoder(); let buf = "", srcs = [];
@@ -678,13 +724,13 @@ async function runMap(idea) {
         if (ev.type === "status") $("mapstatus").textContent = ev.message;
         if (ev.type === "error") $("mapstatus").textContent = ev.message;
         if (ev.type === "center") {
-          if (!map) { map = L.map("map"); L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "&copy; OpenStreetMap contributors" }).addTo(map); }
+          if (!map) { map = L.map("map", { scrollWheelZoom: false }); L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "&copy; OpenStreetMap contributors" }).addTo(map); map.on("focus", () => map.scrollWheelZoom.enable()); }
           if (layer) layer.remove();
           layer = L.layerGroup().addTo(map);
           map.setView([ev.lat, ev.lon], 14); map.invalidateSize();
           mapArea = ev.label;
-          L.circleMarker([ev.lat, ev.lon], { radius: 9, color: "#111", weight: 2, fillColor: "#fbbf24", fillOpacity: 1 }).addTo(layer)
-            .bindPopup("<b>" + esc(ev.label) + "</b>").on("click", () => openLocation({ name: ev.label, address: "", lat: ev.lat, lon: ev.lon }));
+          addPin("area", ev.lat, ev.lon)
+            .bindPopup("<b>⭐ " + esc(ev.label) + "</b><br>Click to find space to rent here").on("click", () => openLocation({ name: ev.label, address: "", lat: ev.lat, lon: ev.lon }));
         }
         if (ev.type === "summary") {
           srcs = ev.sources;
@@ -692,16 +738,18 @@ async function runMap(idea) {
         }
         if (ev.type === "place") {
           const link = safeUrl(ev.url) ? `<br><a href="${esc(safeUrl(ev.url))}" target="_blank" rel="noopener">source</a>` : "";
-          const m = L.circleMarker([ev.lat, ev.lon], { radius: 8, color: "#fff", weight: 2, fillColor: COLORS[ev.category], fillOpacity: .95 })
-            .addTo(layer).bindPopup(`<b>${esc(ev.name)}</b><br>${esc(ev.address)}<br>${esc(ev.why)}${link}`);
+          const m = addPin(ev.category, ev.lat, ev.lon).bindPopup(`<b>${PIN_ICONS[ev.category] || ""} ${esc(ev.name)}</b><br>${esc(ev.address)}<br>${esc(ev.why)}${link}`);
           m.on("click", () => openLocation({ name: ev.name, address: ev.address, lat: ev.lat, lon: ev.lon }));
           markers.push(m);
           const li = document.createElement("li");
-          li.innerHTML = `<span class="dot" style="background:${COLORS[ev.category]}"></span><b>${esc(ev.name)}</b><small>${esc(ev.why)}</small>`;
-          li.onclick = () => { map.setView([ev.lat, ev.lon], 16); m.openPopup(); openLocation({ name: ev.name, address: ev.address, lat: ev.lat, lon: ev.lon }); };
+          li.dataset.cat = ev.category; if (hidden.has(ev.category)) li.style.display = "none";
+          li.innerHTML = `<span class="ico" style="background:${COLORS[ev.category]}1a">${PIN_ICONS[ev.category] || "•"}</span><div><b>${esc(ev.name)}</b><small>${esc(ev.why)}</small></div>`;
+          const hl = (on) => { const el = m.getElement && m.getElement(); if (el) el.querySelector(".pin").classList.toggle("hl", on); };
+          li.onmouseenter = () => hl(true); li.onmouseleave = () => hl(false);
+          li.onclick = () => { document.querySelectorAll("#places li.sel").forEach(x => x.classList.remove("sel")); li.classList.add("sel"); map.setView([ev.lat, ev.lon], 16); m.openPopup(); openLocation({ name: ev.name, address: ev.address, lat: ev.lat, lon: ev.lon }); };
           $("places").appendChild(li);
         }
-        if (ev.type === "done") $("mapstatus").textContent = ev.placed ? `${ev.placed} places mapped. Click a marker or a list item.` : ($("mapstatus").textContent || "");
+        if (ev.type === "done") { $("mapstatus").textContent = ev.placed ? `${ev.placed} places mapped. Click a pin or a list item; use the chips to filter.` : ($("mapstatus").textContent || ""); fitAll(); }
       }
     }
   } catch (err) { $("mapstatus").textContent = "Map error: " + err; }
