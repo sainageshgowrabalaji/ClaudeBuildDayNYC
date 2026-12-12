@@ -776,18 +776,44 @@ class PagesRequest(BaseModel):
     step: str
 
 
+# Tavily Map can't crawl nyc-business.nyc.gov (it returns no pages), so map the agency section that fits the step.
+MAP_BASES = [
+    (("food", "health", "dohmh", "vendor", "vending", "restaurant", "kitchen", "commissary", "inspection", "cart", "truck"),
+     "https://www.nyc.gov/site/doh/business/food-operators.page"),
+    (("sales tax", "certificate of authority", "tax"), "https://www.tax.ny.gov/bus/st/register.htm"),
+    (("dcwp", "license", "consumer", "worker", "salon", "nail", "sidewalk", "stoop", "cafe"),
+     "https://www.nyc.gov/site/dca/businesses/licenses.page"),
+]
+MAP_DEFAULT = "https://www.nyc.gov/site/sbs/businesses/businesses.page"
+
+
+def _map_base(step: str) -> str:
+    low = step.lower()
+    for words, url in MAP_BASES:
+        if any(w in low for w in words):
+            return url
+    return MAP_DEFAULT
+
+
 @app.post("/api/official-pages")
 async def official_pages(req: PagesRequest):
-    """Tavily Map: list the official NYC Business pages that match one checklist step."""
+    """Tavily Map: list the official agency pages that match one checklist step."""
     step = req.step.strip()[:200]
+    bases = [_map_base(step)]
+    if bases[0] != MAP_DEFAULT:
+        bases.append(MAP_DEFAULT)
     try:
-        data = await asyncio.to_thread(_tavily_post, "/map", {
-            "url": "https://nyc-business.nyc.gov/nycbusiness/",
-            "instructions": f"Pages that explain how to apply for or complete: {step}",
-            "max_depth": 2, "limit": 40, "allow_external": False, "timeout": 40,
-        }, 60)
-        urls = [u for u in data.get("results", []) if isinstance(u, str)][:8]
-        return {"urls": urls}
+        urls: list[str] = []
+        for base in bases:
+            data = await asyncio.to_thread(_tavily_post, "/map", {
+                "url": base,
+                "instructions": f"Pages that explain how to apply for or complete: {step}",
+                "max_depth": 2, "limit": 40, "allow_external": False, "timeout": 40,
+            }, 60)
+            urls += [u for u in data.get("results", []) if isinstance(u, str) and u not in urls]
+            if urls:
+                break
+        return {"urls": urls[:8], "base": bases[0]}
     except Exception as e:
         return JSONResponse({"error": f"Map failed: {e}"}, status_code=502)
 
