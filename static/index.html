@@ -868,6 +868,7 @@ $("f").onsubmit = async (e) => {
   $("ctx").innerHTML = `Context: <b>${esc(idea)}</b> · building plan...`;
   setStep(0); startLive(); let ok = false;
   runMap(idea);
+  setTimeout(() => $("rgo").click(), 300); // Tavily Research brief runs alongside the plan
   try {
     await streamNdjson("/api/plan", { idea }, (ev) => {
       if (ev.type === "status") {

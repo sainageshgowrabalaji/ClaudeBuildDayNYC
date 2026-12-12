@@ -104,8 +104,10 @@ def _event(kind: str, **data) -> str:
     return json.dumps({"type": kind, **data}) + "\n"
 
 
-def _search(query: str, official: bool, max_results: int = 5) -> list[dict]:
+def _search(query: str, official: bool, max_results: int = 5, time_range: str | None = None) -> list[dict]:
     kwargs = dict(query=query, search_depth="advanced", max_results=max_results)
+    if time_range:
+        kwargs["time_range"] = time_range
     if official:
         kwargs["include_domains"] = OFFICIAL_DOMAINS
     try:
@@ -160,16 +162,42 @@ async def plan_stream(idea: str) -> AsyncIterator[str]:
         (f"NYC Small Business Services free help starting a business {idea}", True),
         (f"{idea} neighborhood competitors market 2026", False),
     ]
-    async def timed_search(q, official):
+    async def timed_search(q, official, time_range=None):
         t0 = time.perf_counter()
-        res = await asyncio.to_thread(_search, q, official)
+        res = await asyncio.to_thread(_search, q, official, 5, time_range)
         return res, int((time.perf_counter() - t0) * 1000)
 
-    timed = await asyncio.gather(*[timed_search(q, official) for q, official in queries])
-    results_lists = [r for r, _ in timed]
+    async def timed_map():
+        # Tavily Map: discover the official agency pages for this kind of business.
+        t0 = time.perf_counter()
+        base = _map_base(idea)
+        try:
+            data = await asyncio.to_thread(_tavily_post, "/map", {
+                "url": base, "instructions": f"Pages about permits, licenses and requirements to {idea}",
+                "max_depth": 2, "limit": 40, "allow_external": False, "timeout": 30,
+            }, 45)
+            urls = [u for u in data.get("results", []) if isinstance(u, str)]
+        except Exception as e:
+            print(f"[tavily map failed]: {e}")
+            urls = []
+        return base, urls, int((time.perf_counter() - t0) * 1000)
+
+    # Change watch: only pages published in the last month, so recent rule changes surface.
+    watch_q = f"NYC new rules or changes in the last month affecting small businesses that {idea}"
+    timed, watch, mapped = await asyncio.gather(
+        asyncio.gather(*[timed_search(q, official) for q, official in queries]),
+        timed_search(watch_q, True, "month"),
+        timed_map(),
+    )
+    results_lists = [r for r, _ in timed] + [watch[0]]
     for (q, official), (res, ms) in zip(queries, timed):
         yield _event("trace", tool="Tavily Search", detail=q,
                      filter="official domains" if official else "open web", count=len(res), ms=ms)
+    yield _event("trace", tool="Tavily Search", detail="Change watch: " + watch_q,
+                 filter="official domains · last 30 days", count=len(watch[0]), ms=watch[1])
+    map_base, map_urls, map_ms = mapped
+    yield _event("trace", tool="Tavily Map", detail="Official pages on " + map_base.split("/")[2],
+                 filter="site map, depth 2", count=len(map_urls), ms=map_ms)
 
     # De-duplicate sources, keep order.
     sources: list[dict] = []
@@ -181,10 +209,16 @@ async def plan_stream(idea: str) -> AsyncIterator[str]:
             seen.add(r["url"])
             sources.append({"title": r.get("title", r["url"]), "url": r["url"], "content": r.get("content", "")})
     sources = sources[:18]
+    # Add up to 2 pages that Tavily Map found and Search didn't.
+    new_mapped = [u for u in map_urls if u not in seen and u.rstrip("/") != map_base.rstrip("/")][:2]
+    for u in new_mapped:
+        seen.add(u)
+        sources.append({"title": u.split("/")[-1].replace(".page", "").replace("-", " ").strip() or u, "url": u, "content": ""})
 
     yield _event("status", message=f"Found {len(sources)} sources. Reading the top official pages with Tavily Extract...")
 
     official = [s["url"] for s in sources if any(d in s["url"] for d in OFFICIAL_DOMAINS)][:4]
+    official += [u for u in new_mapped if u not in official]
     t0 = time.perf_counter()
     extracted = await asyncio.to_thread(_extract, official)
     yield _event("trace", tool="Tavily Extract", detail=f"{len(official)} official pages",
