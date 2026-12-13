@@ -2,7 +2,7 @@
 
 **Track: Main Street** · Claude Build Day NYC
 
-**Live demo:** https://nyc-business-launchpad.vercel.app · **Demo script:** [DEMO_SCRIPT.md](DEMO_SCRIPT.md)
+**Demo script:** [DEMO_SCRIPT.md](DEMO_SCRIPT.md)
 
 ## The problem
 Opening a small business in NYC means navigating a dozen agencies (DOHMH, DCWP, DOB, FDNY, NYS Tax, SLA...), each with its own permits, fees, inspections and websites. First-time founders, many of them immigrants and non-native English speakers, lose weeks and thousands of dollars figuring out *what applies to them* and *in what order*.
